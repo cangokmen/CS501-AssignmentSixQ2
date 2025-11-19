@@ -12,97 +12,120 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
+/**
+ * ViewModel to manage sensor data for the compass and digital level.
+ * @param application The application context.
+ */
 class SensorViewModel(application: Application) : AndroidViewModel(application), SensorEventListener {
 
+    // SensorManager to interact with device sensors.
     private val sensorManager = application.getSystemService(Context.SENSOR_SERVICE) as SensorManager
 
+    // Define the sensors to be used.
     private val accelerometer = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
     private val magnetometer = sensorManager.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD)
     private val gyroscope = sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
 
+    // StateFlow to expose azimuth data to the UI.
     private val _azimuth = MutableStateFlow(0f)
     val azimuth = _azimuth.asStateFlow()
 
+    // StateFlow to expose pitch data to the UI.
     private val _pitch = MutableStateFlow(0f)
     val pitch = _pitch.asStateFlow()
 
+    // StateFlow to expose roll data to the UI.
     private val _roll = MutableStateFlow(0f)
     val roll = _roll.asStateFlow()
 
-    // Sensor data arrays
+    // Arrays to hold raw sensor data.
     private var gravity: FloatArray? = null
     private var geomagnetic: FloatArray? = null
 
-    // Low-pass filter constant
+    // Low-pass filter constant to smooth sensor readings.
     private val alpha = 0.97f
 
     init {
+        // Start listening to sensor events upon initialization.
         startListening()
     }
 
+    /**
+     * Registers listeners for accelerometer, magnetometer, and gyroscope.
+     */
     private fun startListening() {
         sensorManager.registerListener(this, accelerometer, SensorManager.SENSOR_DELAY_GAME)
         sensorManager.registerListener(this, magnetometer, SensorManager.SENSOR_DELAY_GAME)
         sensorManager.registerListener(this, gyroscope, SensorManager.SENSOR_DELAY_GAME)
     }
 
+    /**
+     * Unregisters sensor listeners to save battery.
+     */
     private fun stopListening() {
         sensorManager.unregisterListener(this)
     }
 
+    /**
+     * Called when the ViewModel is cleared. Stops listening to sensors.
+     */
     override fun onCleared() {
         super.onCleared()
         stopListening()
     }
 
+    /**
+     * Callback for when sensor data changes.
+     * @param event The SensorEvent containing new data.
+     */
     override fun onSensorChanged(event: SensorEvent?) {
         viewModelScope.launch {
+            // Process data based on sensor type.
             when (event?.sensor?.type) {
                 Sensor.TYPE_ACCELEROMETER -> {
-                    // Isolate gravity with a low-pass filter.
+                    // Apply a low-pass filter to isolate gravity.
                     gravity = lowPassFilter(event.values.clone(), gravity)
                 }
                 Sensor.TYPE_MAGNETIC_FIELD -> {
-                    // Isolate ambient magnetic field with a low-pass filter.
+                    // Apply a low-pass filter to get the geomagnetic field.
                     geomagnetic = lowPassFilter(event.values.clone(), geomagnetic)
                 }
                 Sensor.TYPE_GYROSCOPE -> {
-                    // Gyroscope provides pitch and roll directly (in radians/sec, needs integration, but for tilt it's simpler)
-                    // For a simple level, we can use the orientation values calculated from accel/magnetometer for more stability.
-                    // However, we can also use gyroscope for a more responsive but potentially drifty level.
-                    // For this implementation, we will use the combined orientation for pitch and roll.
+                    // Gyroscope data is available but not directly used for orientation here
+                    // to favor the stability of accelerometer/magnetometer fusion.
                 }
             }
 
-            // If we have both sensor values, calculate the orientation
+            // Calculate orientation if both gravity and geomagnetic data are available.
             if (gravity != null && geomagnetic != null) {
-                val r = FloatArray(9)
-                val i = FloatArray(9)
+                val r = FloatArray(9) // Rotation matrix
+                val i = FloatArray(9) // Inclination matrix
                 val success = SensorManager.getRotationMatrix(r, i, gravity, geomagnetic)
                 if (success) {
                     val orientation = FloatArray(3)
                     SensorManager.getOrientation(r, orientation)
 
-                    // Azimuth is the rotation around the Z-axis (compass heading).
-                    // We convert it from radians to degrees.
+                    // Update StateFlows with new orientation values in degrees.
                     _azimuth.value = Math.toDegrees(orientation[0].toDouble()).toFloat()
-
-                    // Pitch is rotation around the X-axis.
                     _pitch.value = Math.toDegrees(orientation[1].toDouble()).toFloat()
-
-                    // Roll is rotation around the Y-axis.
                     _roll.value = Math.toDegrees(orientation[2].toDouble()).toFloat()
                 }
             }
         }
     }
 
+    /**
+     * Callback for when sensor accuracy changes. Not used in this implementation.
+     */
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {
-        // Not used in this implementation
+        // This method is required by the interface but not used here.
     }
 
     /**
-     * Applies a low-pass filter to the sensor data to smooth it out. [24, 27, 28, 34, 35]
+     * Applies a low-pass filter to sensor data to smooth out noise and fluctuations.
+     * @param input The new sensor data array.
+     * @param output The previous filtered data array.
+     * @return The new filtered data array.
      */
     private fun lowPassFilter(input: FloatArray, output: FloatArray?): FloatArray {
         if (output == null) return input
